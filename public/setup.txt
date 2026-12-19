@@ -1,0 +1,43 @@
+CallScribe | Android and Supabase setup
+
+For this connected workspace, go directly to step 5. Your Supabase inbox
+is already connected. A new installation must have its own website key.
+Replacing the deployed function invalidates the existing website connection.
+
+1. For a new installation only, set SUPABASE_URL in .env and follow README.md.
+   Install the local models by running bash download-models.sh.
+
+2. Open your private CallScribe website. Click Phone sync. Paste the project
+   URL and choose Prepare connection, then Copy code.
+
+3. In your new Supabase project, go to Edge Functions. Create a function
+   named callscribe in the editor. Replace the example with the copied code.
+   Deploy and turn off Verify JWT only for callscribe. The included function
+   validates separate website and Android keys itself.
+
+4. In CallScribe click Verify & connect. This prepares a private Storage
+   bucket. The website key is generated automatically. Keep the server's
+   .callscribe directory private and backed up. Never share a Supabase
+   secret, service-role key or OpenAI key with the Android app.
+
+5. Install CallScribe.apk version 1.2 on your Android phone. From Phone sync,
+   choose Create connection key and Copy. Paste the entire value into
+   CallScribe Sync on the phone. It includes the endpoint and upload token.
+   If you lose the key, select Replace key to invalidate it and pair again.
+
+6. Confirm everyone's consent and select a dedicated, accessible recording
+   folder. Use Import existing recordings for older calls, including AAC and AMR.
+   Each agent should sign in and pair with their own key. Make a new test recording. Tap Check now. Background checks may
+   take about 15 minutes. CallScribe must be running to import new audio.
+   A successful import removes the temporary audio file from Supabase.
+   Private dialer recordings that Android hides from the folder picker need
+   to be exported by the recorder first.
+
+7. Local Whisper is the default. No paid API key is required. To enable
+   Sarvam Saaras v4, put SARVAM_API_KEY in the server .env. To enable OpenAI,
+   set OPENAI_API_KEY. Restart FastAPI and Next.js. Select a provider during
+   upload, or set TRANSCRIPTION_PROVIDER=local, sarvam or openai for new calls.
+   Use one value only. Never paste an AI provider key into the phone app.
+
+This build uses Supabase Storage for transfer. The recording library,
+transcripts and summaries remain in the private Prisma SQLite database.

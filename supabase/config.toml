@@ -1,0 +1,2 @@
+[functions.callscribe]
+verify_jwt = false

@@ -1,0 +1,16 @@
+# Replace the domain. Only expose the upload route from the private Next server.
+sync.example.com {
+    @android {
+        method POST
+        path /api/android
+    }
+    handle @android {
+        request_body {
+            max_size 24000000
+        }
+        reverse_proxy 127.0.0.1:3000
+    }
+    handle {
+        respond 404
+    }
+}
