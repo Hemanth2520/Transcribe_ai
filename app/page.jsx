@@ -252,6 +252,14 @@ const credentials = {
   openai: ["OPENAI_API_KEY", "https://platform.openai.com/api-keys"],
 };
 function ModelPicker({ config, provider, choose }) {
+  if (!Object.keys(config.enabled).length)
+    return (
+      <div className="modelChoice" role="status">
+        {config.failed
+          ? "Cannot load transcription settings. Reload to try again."
+          : "Loading transcription settings…"}
+      </div>
+    );
   return (
     <div className="modelChoice">
       <label>
@@ -722,7 +730,7 @@ function Workspace({ user, users, update }) {
     [client, setClient] = useState(""),
     [status, changeStatus] = useState("");
 
-  const [config, options] = useState({ enabled: { local: true } }),
+  const [config, options] = useState({ enabled: {} }),
     [chosen, choose] = useState(null);
   const provider =
     chosen ??
@@ -738,7 +746,7 @@ function Workspace({ user, users, update }) {
           throw Error("Model configuration unavailable");
         options(data);
       })
-      .catch(() => options({ enabled: { local: true }, failed: true }));
+      .catch(() => options({ enabled: {}, failed: true }));
   }, []);
   const model = { config, provider, choose };
   const [loaded, markLoaded] = useState(false);
