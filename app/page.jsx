@@ -257,12 +257,14 @@ function ModelPicker({ config, provider, choose }) {
       <label>
         Transcription model
         <select value={provider} onChange={(e) => choose(e.target.value)}>
-          {Object.entries(names).map(([id, name]) => (
-            <option key={id} value={id}>
-              {name}
-              {!config.enabled[id] ? " · Key required" : ""}
-            </option>
-          ))}
+          {Object.entries(names)
+            .filter(([id]) => !config.cloud || config.enabled[id])
+            .map(([id, name]) => (
+              <option key={id} value={id}>
+                {name}
+                {!config.enabled[id] ? " · Key required" : ""}
+              </option>
+            ))}
         </select>
       </label>
       {config.failed && (
@@ -732,7 +734,7 @@ function Workspace({ user, users, update }) {
     fetch(api + "?models=1")
       .then((res) => res.json())
       .then((data) => {
-        if (!data.enabled?.local)
+        if (!data.enabled?.[data.defaultProvider] && !data.enabled?.local)
           throw Error("Model configuration unavailable");
         options(data);
       })
@@ -806,15 +808,36 @@ function Workspace({ user, users, update }) {
     wait(true);
     fail("");
     try {
-      const form = new FormData();
-      form.append("file", file);
-      form.append("client", client);
-      form.append("provider", provider);
-      const res = await fetch(api, {
-        method: "POST",
-        body: form,
-        headers: { "x-call-upload": "browser" },
-      });
+      if (!file.size || file.size > 24000000)
+        throw Error("Choose a nonempty file up to 24 MB.");
+      let res;
+      if (config.cloud) {
+        const init = await fetch(api, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ provider, client, title: file.name }),
+        });
+        const info = await init.json();
+        if (!init.ok) throw Error(info.error);
+        res = await fetch(info.endpoint, {
+          method: "POST",
+          headers: {
+            Authorization: "Bearer " + info.token,
+            "Content-Type": "application/octet-stream",
+          },
+          body: file,
+        });
+      } else {
+        const form = new FormData();
+        form.append("file", file);
+        form.append("client", client);
+        form.append("provider", provider);
+        res = await fetch(api, {
+          method: "POST",
+          body: form,
+          headers: { "x-call-upload": "browser" },
+        });
+      }
       const json = await res.json();
       if (!res.ok) throw Error(json.error);
       await load();

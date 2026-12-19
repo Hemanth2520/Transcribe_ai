@@ -12,7 +12,10 @@ function SupabaseSetup({ info, refresh }) {
     try {
       const res = await fetch("/api/supabase", {
         method: "POST",
-        headers: { "x-phone-settings": "1" },
+        headers: {
+          "x-phone-settings": "1",
+          "Content-Type": "application/json",
+        },
         body: JSON.stringify({ action, input: info.project || input }),
       });
       const result = await res.json();
@@ -203,7 +206,10 @@ export default function PhoneSync({ admin }) {
     try {
       const res = await fetch("/api/phone", {
         method: "POST",
-        headers: { "x-phone-settings": "1" },
+        headers: {
+          "x-phone-settings": "1",
+          "Content-Type": "application/json",
+        },
         body: JSON.stringify({ action }),
       });
       if (!res.ok) throw Error();
@@ -263,7 +269,7 @@ export default function PhoneSync({ admin }) {
           for transcription. Only sync calls everyone has agreed to record and
           share for AI processing.
         </p>
-        {admin && (!origin || info.project) && (
+        {admin && !info.cloud && (!origin || info.project) && (
           <SupabaseSetup
             key={info.suggestedUrl}
             info={info}

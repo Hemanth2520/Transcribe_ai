@@ -8,7 +8,10 @@ prisma
 android
 supabase
 app/api
-lib
+lib/accounts.mjs
+lib/importer.mjs
+lib/relay.mjs
+cloud/migrate.mjs
 *.py
 *.db*
 *.jks
