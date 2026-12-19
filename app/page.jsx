@@ -35,6 +35,8 @@ import {
 } from "lucide-react";
 import PhoneSync from "./PhoneSync";
 
+import samples from "./samples.json";
+const sampleMode = process.env.NEXT_PUBLIC_CALLSCRIBE_SAMPLE === "1";
 const api = "/api/calls";
 const time = (n) =>
   [Math.floor(n / 60), Math.floor(n % 60)]
@@ -677,6 +679,10 @@ async function account(data) {
 export default function Home() {
   const [state, setState] = useState(null);
   useEffect(() => {
+    if (sampleMode) {
+      setState({ user: { name: "Sample workspace", admin: 0 }, users: [] });
+      return;
+    }
     account()
       .then(setState)
       .catch(() => setState({ failed: true }));
@@ -722,6 +728,7 @@ function Workspace({ user, users, update }) {
       ? config.defaultProvider
       : "local");
   useEffect(() => {
+    if (sampleMode) return;
     fetch(api + "?models=1")
       .then((res) => res.json())
       .then((data) => {
@@ -744,6 +751,17 @@ function Workspace({ user, users, update }) {
     [offline, warn] = useState(false);
   const input = useRef();
   async function load() {
+    if (sampleMode) {
+      set(
+        samples.map((row, i) => ({
+          ...row,
+          created: new Date(Date.now() - i * 3600000).toISOString(),
+          agent: "Demo agent",
+        })),
+      );
+      markLoaded(true);
+      return;
+    }
     try {
       const response = await fetch(api);
       if (response.status === 401) {
@@ -761,10 +779,19 @@ function Workspace({ user, users, update }) {
   }
   useEffect(() => {
     load();
+    if (sampleMode) return;
     const interval = setInterval(load, 5000);
     return () => clearInterval(interval);
   }, []);
   async function edit(c, data) {
+    if (sampleMode) {
+      set((rows) =>
+        rows
+          .map((row) => (row.id === c.id ? { ...row, ...data } : row))
+          .filter((row) => !row.remove),
+      );
+      return;
+    }
     {
       const res = await fetch(api, {
         method: "PATCH",
@@ -838,21 +865,25 @@ function Workspace({ user, users, update }) {
               Agents
             </button>
           )}
-          <PhoneSync admin={!!user.admin} />
+          {!sampleMode && <PhoneSync admin={!!user.admin} />}
           <div className="identity">
             {user.name}
-            <small>{user.admin ? "Administrator" : "Agent"}</small>
+            <small>
+              {sampleMode ? "Preview" : user.admin ? "Administrator" : "Agent"}
+            </small>
           </div>
-          <button
-            className="outline"
-            onClick={async () => {
-              await account({ action: "logout" });
-              location.reload();
-            }}
-          >
-            <LogOut />
-            Sign out
-          </button>
+          {!sampleMode && (
+            <button
+              className="outline"
+              onClick={async () => {
+                await account({ action: "logout" });
+                location.reload();
+              }}
+            >
+              <LogOut />
+              Sign out
+            </button>
+          )}
         </div>
       </div>
       <div className="wrap content">
@@ -902,64 +933,75 @@ function Workspace({ user, users, update }) {
           />
         ) : (
           <>
-            <section className="panel uploader">
-              <h1>Upload a recording</h1>
-              <p>
-                Generate a transcript and notes for a call you have permission
-                to share.
-              </p>
-              <input
-                hidden
-                type="file"
-                ref={input}
-                accept=".mp3,.wav,.m4a,.webm,.mp4,.aac,.acc,.amr"
-                onChange={(e) => select(e.target.files[0])}
-              />
-              <button
-                className="drop"
-                disabled={busy}
-                onClick={() => input.current.click()}
-                onDragOver={(e) => e.preventDefault()}
-                onDrop={(e) => {
-                  e.preventDefault();
-                  select(e.dataTransfer.files[0]);
-                }}
-              >
-                <CloudUpload />
-                <span>
-                  {file?.name || (
-                    <>
-                      Drop an audio file here or <strong>browse files</strong>
-                    </>
-                  )}
-                </span>
-                <small>
-                  AAC, AMR, ACC, MP3, WAV, M4A, MP4 or WebM · Up to 24 MB
-                </small>
-              </button>
-              <div className="fields">
-                <label>
-                  Client number
-                  <input
-                    type="tel"
-                    maxLength={80}
-                    value={client}
-                    placeholder="Phone number or label (optional)"
-                    onChange={(e) => setClient(e.target.value)}
-                  />
-                </label>
-                <ModelPicker {...model} />
+            {sampleMode ? (
+              <section className="panel uploader">
+                <h1>Explore sample calls</h1>
+                <p>
+                  Open a call to listen and review the transcript. Sign-in,
+                  phone sync and uploads are unavailable until the server is
+                  connected. Changes reset on refresh.
+                </p>
+              </section>
+            ) : (
+              <section className="panel uploader">
+                <h1>Upload a recording</h1>
+                <p>
+                  Generate a transcript and notes for a call you have permission
+                  to share.
+                </p>
+                <input
+                  hidden
+                  type="file"
+                  ref={input}
+                  accept=".mp3,.wav,.m4a,.webm,.mp4,.aac,.acc,.amr"
+                  onChange={(e) => select(e.target.files[0])}
+                />
                 <button
-                  className="primary"
-                  disabled={!file || busy || !config.enabled[provider]}
-                  onClick={upload}
+                  className="drop"
+                  disabled={busy}
+                  onClick={() => input.current.click()}
+                  onDragOver={(e) => e.preventDefault()}
+                  onDrop={(e) => {
+                    e.preventDefault();
+                    select(e.dataTransfer.files[0]);
+                  }}
                 >
-                  <Upload />
-                  {busy ? "Uploading…" : "Upload & transcribe"}
+                  <CloudUpload />
+                  <span>
+                    {file?.name || (
+                      <>
+                        Drop an audio file here or <strong>browse files</strong>
+                      </>
+                    )}
+                  </span>
+                  <small>
+                    AAC, AMR, ACC, MP3, WAV, M4A, MP4 or WebM · Up to 24 MB
+                  </small>
                 </button>
-              </div>
-              {error && <p role="alert">{error}</p>}
-            </section>
+                <div className="fields">
+                  <label>
+                    Client number
+                    <input
+                      type="tel"
+                      maxLength={80}
+                      value={client}
+                      placeholder="Phone number or label (optional)"
+                      onChange={(e) => setClient(e.target.value)}
+                    />
+                  </label>
+                  <ModelPicker {...model} />
+                  <button
+                    className="primary"
+                    disabled={!file || busy || !config.enabled[provider]}
+                    onClick={upload}
+                  >
+                    <Upload />
+                    {busy ? "Uploading…" : "Upload & transcribe"}
+                  </button>
+                </div>
+                {error && <p role="alert">{error}</p>}
+              </section>
+            )}
             <section className="panel library">
               <div className="tools">
                 <div>

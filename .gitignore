@@ -19,3 +19,4 @@ models/
 *.pass
 *.db*
 *.log
+.vercel/

@@ -138,7 +138,7 @@ export async function POST(req) {
   res.cookies.set("cs_session", token, {
     httpOnly: true,
     sameSite: "lax",
-    secure: req.nextUrl.protocol === "https:",
+    secure: req.nextUrl.protocol === "https:" || !!process.env.CALLSCRIBE_WEB_ORIGIN,
     path: "/",
     maxAge: 43200,
   });

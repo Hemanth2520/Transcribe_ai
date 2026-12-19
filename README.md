@@ -90,3 +90,9 @@ For a new deployment with a different .callscribe directory, redeploy the newly 
 ### Verification
 
 Use Node 24 and run node --test test_edge.mjs test_relay.mjs to run the simulated Supabase tests. They exercise the Edge Function against an in-memory Storage substitute. They do not create projects or contact Supabase. To test live credentials on a new project, choose Test connection, then check that the inbox timestamp updates and a consented test recording arrives. A paid plan is not required by this app, though your Supabase plan can limit the number of active projects and storage usage.
+
+## Vercel dashboard
+
+Import the repository as Next.js with the default root and npm run build. Without CALLSCRIBE_API_ORIGIN, the Vercel build shows only the bundled synthetic calls. Use a production deployment for real calls.
+
+Keep the Next.js API, databases, FastAPI and worker together on a persistent server. Run the standard build there without VERCEL or CALLSCRIBE_FRONTEND_ONLY, and serve the Next.js API through HTTPS. Keep port 8100 private. Set CALLSCRIBE_WEB_ORIGIN on that server to the exact production dashboard origin (for example https://your-project.vercel.app) and restart Next.js. Set CALLSCRIBE_API_ORIGIN in Vercel for production only to the HTTPS origin of the server, without /api or a trailing slash. Redeploy. The frontend proxies /api requests to this server. Keep all provider keys and .callscribe files on the server. Verify login, audio playback, and upload size limits through the proxy before onboarding agents.
