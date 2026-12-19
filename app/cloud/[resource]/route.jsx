@@ -89,7 +89,7 @@ async function account(req, user, b) {
     password.length > 256
   )
     return fail("Invalid credentials", 400);
-  const filter = { login: eq('"' + login.replace(/["\\]/g, "\\$&") + '"') };
+  const filter = { login: eq(login) };
   if (action === "add" && user?.admin) {
     if (
       typeof name !== "string" ||
@@ -283,3 +283,5 @@ async function route(req, ctx) {
   }
 }
 export { route as GET, route as POST, route as PATCH };
+
+
