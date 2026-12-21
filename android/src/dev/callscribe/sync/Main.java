@@ -23,6 +23,9 @@ public class Main extends Activity {
             handler.postDelayed(this,30000);
         }
     };
+    final SharedPreferences.OnSharedPreferenceChangeListener listener=(p,k)->{
+        if("status".equals(k)) refresh();
+    };
     void refresh(){
         status.setText(prefs.getString("status","No folder connected"));
     }
@@ -111,8 +114,8 @@ public class Main extends Activity {
             getContentResolver().takePersistableUriPermission(data.getData(),Intent.FLAG_GRANT_READ_URI_PERMISSION);
             for(UriPermission p:getContentResolver().getPersistedUriPermissions())
                 if(!p.getUri().equals(data.getData()))getContentResolver().releasePersistableUriPermission(p.getUri(),Intent.FLAG_GRANT_READ_URI_PERMISSION);
-            prefs.edit().clear().putString("key",key).putString("folder",data.getData().toString())
-                .putLong("since",System.currentTimeMillis()).putString("status","Checking connection…").apply();
+            DeviceKey.save(prefs.edit().clear().putString("folder",data.getData().toString())
+                .putLong("since",System.currentTimeMillis()).putString("status","Checking connection…"),key);
             link.setText("");
             getSystemService(JobScheduler.class).schedule(new JobInfo.Builder(11,new ComponentName(this,Sync.class))
                 .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY).setPersisted(true).setPeriodic(900000).build());
@@ -120,6 +123,6 @@ public class Main extends Activity {
             runSync();
         }catch(Exception e){status.setText("Unable to connect. Paste the key again and choose an accessible folder.");}
     }
-    protected void onResume(){super.onResume();handler.post(poll);}
-    protected void onPause(){handler.removeCallbacks(poll);super.onPause();}
+    protected void onResume(){super.onResume();prefs.registerOnSharedPreferenceChangeListener(listener);handler.post(poll);}
+    protected void onPause(){prefs.unregisterOnSharedPreferenceChangeListener(listener);handler.removeCallbacks(poll);super.onPause();}
 }

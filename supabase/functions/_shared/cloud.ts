@@ -98,6 +98,9 @@ export async function trusted(req: Request) {
     });
     return reply({ ok: true });
   }
+  if (op === "page")
+    return reply(await db("rpc/cs_page", "POST", { opts: data }));
+  if (op === "limit") return reply(await db("rpc/cs_allow", "POST", data));
   if (op === "dispatch") {
     await db("rpc/cs_dispatch", "POST", {});
     return reply({ ok: true });

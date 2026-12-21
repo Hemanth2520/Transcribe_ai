@@ -1,3 +1,5 @@
+import { validAudio, validId, listOptions } from "../../../lib/calls.mjs";
+import { limit, summaries, changeCall } from "../../../lib/local.mjs";
 import { randomUUID } from "node:crypto";
 import {
   session,
@@ -44,16 +46,23 @@ export async function GET(req) {
       },
     });
   }
-  return Response.json(
-    describe(
-      await db.call.findMany({
-        where: scope(user),
-        omit: { audio: true },
-        orderBy: { created: "desc" },
-      }),
-    ),
-    { headers: { "Cache-Control": "no-store" } },
-  );
+  const q = new URL(req.url).searchParams;
+  if (q.has("id")) {
+    const id = q.get("id");
+    if (!validId(id)) return fail("Invalid call");
+    const row = await db.call.findFirst({
+      where: { AND: [{ id }, scope(user)] },
+      omit: { audio: true },
+    });
+    return row
+      ? Response.json(describe([row])[0], {
+          headers: { "Cache-Control": "no-store" },
+        })
+      : fail("Missing call", 404);
+  }
+  return Response.json(summaries(listOptions(q, user)), {
+    headers: { "Cache-Control": "no-store" },
+  });
 }
 export async function POST(req) {
   const user = session(req);
@@ -68,6 +77,7 @@ export async function POST(req) {
   if (!token && (!user || !allowed(req))) return denied();
   if (Number(req.headers.get("content-length")) > 24100000)
     return fail("Maximum file size is 24 MB.", 413);
+  if (limit(req, "upload", 60)) return fail("Upload rate exceeded", 429);
   const form = await req.formData().catch(() => null);
   const provider =
     form?.get("provider") || process.env.TRANSCRIPTION_PROVIDER || "local";
@@ -84,7 +94,12 @@ export async function POST(req) {
     wav: "audio/wav",
     webm: "audio/webm",
   }[file?.name?.split(".").pop().toLowerCase()];
-  if (typeof mime !== "string" || !file.size || file.size > 24000000)
+  if (
+    !validAudio(file?.name) ||
+    typeof mime !== "string" ||
+    !file.size ||
+    file.size > 24000000
+  )
     return fail(
       "Choose a nonempty AAC, AMR, ACC, MP3, M4A, WAV, MP4 or WebM file up to 24 MB.",
     );
@@ -117,7 +132,13 @@ export async function PATCH(req) {
     !req.headers.get("content-type")?.includes("application/json")
   )
     return denied();
-  const { id, starred, retry, remove, provider } = await req.json();
+  const b = await req.json();
+  const { id, starred, retry, remove, provider } = b;
+  if (!validId(id)) return fail("Invalid call");
+  if (b.edit || b.task)
+    return changeCall(user, b)
+      ? Response.json({ ok: true })
+      : fail("Call changed. Reopen it and try again.", 409);
   if (typeof id !== "string") return fail("Missing call");
   const where = { AND: [{ id }, scope(user)] };
   if (

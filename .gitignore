@@ -20,3 +20,9 @@ models/
 *.db*
 *.log
 .vercel/
+
+# Generated print copies
+/CallScribe-*.pdf
+
+# Local workspace instructions
+/AGENTS.md

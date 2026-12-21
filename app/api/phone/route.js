@@ -1,3 +1,4 @@
+import { phoneAction } from "../../../lib/calls.mjs";
 import { session, allowed, denied, phoneSlot } from "../../../lib/accounts.mjs";
 import { current, endpoint, relay } from "../../../lib/relay.mjs";
 import { readFileSync } from "node:fs";
@@ -41,6 +42,7 @@ export async function POST(req) {
   )
     return new Response(null, { status: 403 });
   const { action } = await req.json();
+  if (!phoneAction(action)) return denied();
   const ref = current();
   if (ref && owner && !(await relay(ref, "capabilities")).agentPhones)
     return new Response(null, { status: 503 });

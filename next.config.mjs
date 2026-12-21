@@ -22,4 +22,4 @@ export default hosted
           : [];
       },
     }
-  : {};
+  : { serverExternalPackages: ["@ffmpeg-installer/ffmpeg"] };

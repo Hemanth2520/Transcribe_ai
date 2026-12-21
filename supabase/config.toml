@@ -1,2 +1,4 @@
 [functions.callscribe]
 verify_jwt = false
+[functions.cs-cloud]
+verify_jwt = false

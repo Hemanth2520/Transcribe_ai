@@ -166,22 +166,48 @@ export default function PhoneSync({ admin }) {
     [error, fail] = useState(""),
     [copied, copy] = useState(false),
     [busy, wait] = useState(false);
+  const pending = useRef(null);
+  const [visible, show] = useState(false);
   async function refresh() {
+    const controller = new AbortController();
+    pending.current?.abort();
+    pending.current = controller;
     try {
-      const res = await fetch("/api/phone", { cache: "no-store" });
+      const res = await fetch("/api/phone", {
+        cache: "no-store",
+        signal: controller.signal,
+      });
       if (!res.ok) throw Error();
       const data = await res.json();
+      if (controller.signal.aborted) return;
       set(data);
       if (data.phone?.lastSeen || !data.phone) token("");
     } catch {
-      fail("Can’t reach phone settings. Please try again.");
+      if (!controller.signal.aborted)
+        fail("Can’t reach phone settings. Please try again.");
+    } finally {
+      if (pending.current === controller) pending.current = null;
     }
   }
   useEffect(() => {
-    refresh();
-    const timer = setInterval(refresh, 6000);
-    return () => clearInterval(timer);
-  }, []);
+    const poll = () => {
+      if (!document.hidden && !pending.current) refresh();
+    };
+    if (!visible)
+      return () => {
+        pending.current?.abort();
+        pending.current = null;
+      };
+    poll();
+    const timer = setInterval(poll, 6000);
+    document.addEventListener("visibilitychange", poll);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", poll);
+      pending.current?.abort();
+      pending.current = null;
+    };
+  }, [visible]);
   const { phone, origin } = info;
   const preview =
     info.phone !== undefined &&
@@ -235,7 +261,7 @@ export default function PhoneSync({ admin }) {
       <button
         className="connect"
         onClick={() => {
-          refresh();
+          show(true);
           dialog.current.showModal();
         }}
       >
@@ -247,6 +273,7 @@ export default function PhoneSync({ admin }) {
         ref={dialog}
         className="pair"
         onClose={() => {
+          show(false);
           token("");
           copy(false);
         }}
@@ -267,15 +294,20 @@ export default function PhoneSync({ admin }) {
         <p>
           Sync recordings to your account. AAC, AMR and ACC files are converted
           for transcription. Only sync calls everyone has agreed to record and
-          share for AI processing.
+          share for AI processing.{" "}
+          {info.cloud &&
+            "Cloud audio goes to Deepgram. If AI notes are enabled, transcript text goes to OpenAI."}
         </p>
-        {admin && !info.cloud && (!origin || info.project) && (
-          <SupabaseSetup
-            key={info.suggestedUrl}
-            info={info}
-            refresh={refresh}
-          />
-        )}
+        {admin &&
+          info.phone !== undefined &&
+          !info.cloud &&
+          (!origin || info.project) && (
+            <SupabaseSetup
+              key={info.suggestedUrl}
+              info={info}
+              refresh={refresh}
+            />
+          )}
         {preview && (
           <p className="notice">
             An administrator must connect Supabase or configure an HTTPS

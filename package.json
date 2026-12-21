@@ -4,12 +4,12 @@
   "description": "",
   "main": "index.js",
   "scripts": {
-    "test": "python -m unittest",
+    "test": "node scripts/test.mjs",
     "build": "next build --webpack",
     "start": "next start -H 0.0.0.0",
     "dev": "next dev --webpack",
     "worker": "node worker.mjs",
-    "setup": "touch prisma/calls.db && prisma db push"
+    "setup": "node -e \"require('node:fs').closeSync(require('node:fs').openSync('prisma/calls.db','a'))\" && prisma db push"
   },
   "keywords": [],
   "author": "",
@@ -21,10 +21,12 @@
     "@prisma/client": "^6.19.3",
     "lucide-react": "^1.94.0",
     "next": "^16.5.3",
-    "playwright-core": "^1.66.1",
-    "prettier": "^3.10.3",
     "prisma": "^6.19.3",
     "react": "^19.3.1",
     "react-dom": "^19.3.1"
+  },
+  "devDependencies": {
+    "prettier": "^3.10.3",
+    "playwright-core": "^1.66.1"
   }
 }

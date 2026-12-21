@@ -1,3 +1,10 @@
+import {
+  ipBucket,
+  accountChange,
+  lifecycle,
+  removedPrefix,
+} from "../../../lib/security.mjs";
+import { limit } from "../../../lib/local.mjs";
 import { current, relay } from "../../../lib/relay.mjs";
 import { PrismaClient } from "@prisma/client";
 async function disconnectAgent(slot, owner) {
@@ -31,7 +38,7 @@ function state(user) {
     users: user?.admin
       ? db
           .prepare(
-            "SELECT id,name,login,admin,password IS NULL AS disabled FROM users ORDER BY name",
+            "SELECT id,name,login,admin,password IS NULL AS disabled FROM users WHERE login NOT LIKE '!deleted:%' ORDER BY name",
           )
           .all()
       : [],
@@ -43,14 +50,9 @@ export function GET(req) {
 export async function POST(req) {
   if (!allowed(req) || req.headers.get("x-account") !== "1") return denied();
   const user = session(req);
-  const {
-    action,
-    name,
-    login: raw,
-    password,
-    code,
-    id,
-  } = (await req.json().catch(() => ({}))) || {};
+  const body = await req.json().catch(() => null);
+  if (!body) return denied();
+  const { action, name, login: raw, password, code, id } = body;
   if (action === "logout") {
     db.prepare("DELETE FROM sessions WHERE hash=?").run(
       hash(req.cookies.get("cs_session")?.value || ""),
@@ -59,19 +61,46 @@ export async function POST(req) {
     res.cookies.delete("cs_session");
     return res;
   }
-  if (action === "revoke" && user?.admin && typeof id === "string") {
-    const agent = db
-      .prepare("SELECT rowid+1 AS slot FROM users WHERE id=? AND admin=0")
-      .get(id);
-    if (!agent) return denied();
-    await disconnectAgent(agent.slot, id);
-    db.prepare("DELETE FROM sessions WHERE uid=? AND uid<>?").run(id, user.id);
-    db.prepare("UPDATE users SET password=NULL WHERE id=? AND admin=0").run(id);
-    return state(user);
+
+  if (action === "login" && limit(req, "login", 40))
+    return reply({ error: "Too many attempts. Wait ten minutes." }, 429);
+  if (lifecycle.includes(action)) {
+    if (!user) return denied();
+    const uid = action === "password" ? user.id : id;
+    if (typeof uid !== "string") return denied();
+    const t = db
+      .prepare("SELECT *,rowid+1 slot FROM users WHERE id=?")
+      .get(uid);
+    const change = await accountChange(user, t, body);
+    if (!change || (t.slot === 2 && "admin" in change && !change.admin))
+      return reply(
+        { error: "Check permissions, current password or account details." },
+        400,
+      );
+    if (change.password === null) await disconnectAgent(t.slot, uid);
+    const patch = { ...t, ...change };
+    if (typeof patch.password === "string")
+      patch.password = Buffer.from(patch.password, "hex");
+    db.prepare(
+      "UPDATE users SET name=?,admin=?,password=?,salt=?,login=? WHERE id=?",
+    ).run(
+      patch.name,
+      Number(patch.admin),
+      patch.password,
+      patch.salt,
+      patch.login,
+      uid,
+    );
+    db.prepare("DELETE FROM attempts WHERE login=?").run(t.login);
+    if (action !== "profile" || !!t.admin !== patch.admin)
+      db.prepare("DELETE FROM sessions WHERE uid=?").run(uid);
+    return state(action === "password" ? null : user);
   }
   const login = typeof raw === "string" ? raw.toLowerCase().trim() : "";
   if (
     !login ||
+    login.startsWith(removedPrefix) ||
+    login.startsWith("ip:") ||
     login.length > 100 ||
     typeof password !== "string" ||
     password.length > 256
@@ -106,9 +135,10 @@ export async function POST(req) {
     account = { id: uid, name: name.trim(), login, admin: 1 };
   } else if (action === "login") {
     const now = Date.now();
+    const attempt = ipBucket(req, "login:" + hash(login));
     db.prepare("DELETE FROM attempts WHERE until<?").run(now);
     if (
-      db.prepare("SELECT failures FROM attempts WHERE login=?").get(login)
+      db.prepare("SELECT failures FROM attempts WHERE login=?").get(attempt)
         ?.failures >= 8
     )
       return reply(
@@ -117,14 +147,14 @@ export async function POST(req) {
       );
     db.prepare(
       "INSERT INTO attempts VALUES(?,1,?) ON CONFLICT(login) DO UPDATE SET failures=failures+1",
-    ).run(login, now + 600000);
+    ).run(attempt, now + 600000);
     const row = db.prepare("SELECT * FROM users WHERE login=?").get(login);
     if (
       !row?.password ||
       !matches(await passwordKey(password, row.salt), row.password)
     )
       return reply({ error: "Incorrect login or password." }, 401);
-    db.prepare("DELETE FROM attempts WHERE login=?").run(login);
+    db.prepare("DELETE FROM attempts WHERE login=?").run(attempt);
     account = { id: row.id, name: row.name, login, admin: row.admin };
   } else return denied();
   const token = randomBytes(32).toString("hex");
@@ -138,7 +168,8 @@ export async function POST(req) {
   res.cookies.set("cs_session", token, {
     httpOnly: true,
     sameSite: "lax",
-    secure: req.nextUrl.protocol === "https:" || !!process.env.CALLSCRIBE_WEB_ORIGIN,
+    secure:
+      req.nextUrl.protocol === "https:" || !!process.env.CALLSCRIBE_WEB_ORIGIN,
     path: "/",
     maxAge: 43200,
   });

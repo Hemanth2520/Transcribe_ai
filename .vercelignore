@@ -21,3 +21,5 @@ cloud/migrate.mjs
 worker.mjs
 requirements.txt
 test_*.mjs
+
+CallScribe-*.pdf

@@ -1,12 +1,27 @@
+import {
+  allowed,
+  ipBucket,
+  accountChange,
+  lifecycle,
+  removedPrefix,
+  passwordKey as derive,
+} from "../../../lib/security.mjs";
+import {
+  validAudio,
+  phoneAction,
+  validId,
+  listOptions,
+  pageResult,
+  corrected,
+} from "../../../lib/calls.mjs";
 import { NextResponse, after } from "next/server";
 import {
   createHash,
   randomBytes,
   randomUUID,
   timingSafeEqual,
-  scrypt,
 } from "node:crypto";
-import { promisify } from "node:util";
+
 import { bridge } from "../../../cloud/bridge.mjs";
 import { transcribe } from "../../../cloud/transcribe.mjs";
 export const maxDuration = 300;
@@ -14,13 +29,23 @@ const base = process.env.CALLSCRIBE_SUPABASE_URL;
 const { db, call, endpoint } = bridge(base, process.env.CALLSCRIBE_CLOUD_KEY);
 const random = () => randomBytes(32).toString("hex");
 const hash = (x) => createHash("sha256").update(x).digest("hex");
-const derive = (password, salt) =>
-  promisify(scrypt)(password, salt, 64, {
-    N: 131072,
-    r: 8,
-    p: 1,
-    maxmem: 192 * 1024 * 1024,
-  });
+
+function validDispatch(req) {
+  const secret = process.env.CALLSCRIBE_DISPATCH_SECRET;
+  if (!secret || secret.length < 32) return false;
+  return timingSafeEqual(
+    Buffer.from(hash(secret)),
+    Buffer.from(hash(req.headers.get("x-dispatch-secret") || "")),
+  );
+}
+async function permit(req, kind, ceiling) {
+  return (
+    (await call({
+      op: "limit",
+      data: { bucket_id: ipBucket(req, kind), ceiling },
+    })) === true
+  );
+}
 const reply = (body, status = 200) =>
   NextResponse.json(body, {
     status,
@@ -57,6 +82,7 @@ async function state(user) {
         await db("cs_users", {
           select: fields + ",password",
           order: "name.asc",
+          login: "not.like.!deleted:*",
         })
       ).map(({ password, ...u }) => ({ ...u, disabled: !password }))
     : [];
@@ -73,17 +99,42 @@ async function account(req, user, b) {
     r.cookies.delete("cs_session");
     return r;
   }
-  if (action === "revoke" && user?.admin && uuid(id)) {
-    await db("cs_users", { ...by(id), admin: "eq.false" }, "PATCH", {
-      device: null,
-      password: null,
-    });
-    if (id !== user.id) await db("cs_sessions", { uid: eq(id) }, "DELETE");
-    return state(user);
+
+  if (lifecycle.includes(action)) {
+    const uid = action === "password" ? user?.id : id;
+    if (!user || !uuid(uid) || (!user.admin && uid !== user.id)) return fail();
+    const [target] = await db("cs_users", by(uid));
+    const change = await accountChange(user, target, b);
+    if (!change)
+      return fail(
+        "Check permissions, current password or account details.",
+        400,
+      );
+    const reset = action !== "profile" || change.admin !== target.admin;
+    const update = {
+      ...change,
+      ...(reset ? { failures: 0, until_at: null } : {}),
+      ...(change.password === null
+        ? { device: null, last_seen: null, last_upload: null }
+        : {}),
+    };
+    const changed = await db(
+      "cs_users",
+      { ...by(uid), admin: eq(target.admin), salt: eq(target.salt) },
+      "PATCH",
+      update,
+    );
+    if (!changed.length) return fail("Account changed, please reload.", 409);
+    if (reset) {
+      await db("cs_sessions", { uid: eq(uid) }, "DELETE");
+      await db("cs_uploads", { uid: eq(uid) }, "DELETE");
+    }
+    return state(action === "password" ? null : user);
   }
   const login = typeof b.login === "string" ? b.login.trim().toLowerCase() : "";
   if (
     !login ||
+    login.startsWith(removedPrefix) ||
     login.length > 100 ||
     typeof password !== "string" ||
     password.length > 256
@@ -110,21 +161,13 @@ async function account(req, user, b) {
     return state(user);
   }
   if (action !== "login") return fail();
+  if (
+    !(await permit(req, "login", 40)) ||
+    !(await permit(req, "login:" + hash(login), 8))
+  )
+    return fail("Try again in ten minutes.", 429);
   const [row] = await db("cs_users", filter);
   if (!row?.password) return fail("Incorrect login or password.");
-  const active = Date.parse(row.until_at) > Date.now();
-  if (active && row.failures >= 8)
-    return fail("Try again in ten minutes.", 429);
-  const updated = await db(
-    "cs_users",
-    { ...by(row.id), failures: eq(row.failures), password: "not.is.null" },
-    "PATCH",
-    {
-      failures: active ? row.failures + 1 : 1,
-      until_at: active ? row.until_at : new Date(Date.now() + 600000),
-    },
-  );
-  if (!updated.length) return fail("Try again.", 429);
   if (
     !timingSafeEqual(
       await derive(password, row.salt),
@@ -158,6 +201,7 @@ async function handle(req, ctx) {
   if (!b) return fail("Expected JSON.", 400);
   if (resource === "process" && req.method === "POST") {
     if (
+      !validDispatch(req) ||
       !uuid(b.ticket) ||
       typeof b.id !== "string" ||
       !/^[\w-]{1,160}$/.test(b.id)
@@ -175,10 +219,8 @@ async function handle(req, ctx) {
   }
   if (
     req.method !== "GET" &&
-    (!req.headers.get("content-type")?.includes("application/json") ||
-      req.headers.get("sec-fetch-site") === "cross-site" ||
-      (req.headers.get("origin") &&
-        req.headers.get("origin") !== "https://" + req.headers.get("host")))
+    (!allowed(req) ||
+      !req.headers.get("content-type")?.includes("application/json"))
   )
     return fail();
   const user = await userFor(req);
@@ -198,8 +240,7 @@ async function handle(req, ctx) {
           : null,
       });
     }
-    if (req.method !== "POST" || !["pair", "disconnect"].includes(b.action))
-      return fail();
+    if (req.method !== "POST" || !phoneAction(b.action)) return fail();
     const secret = b.action === "pair" ? random() : null;
     await db("cs_users", by(user.id), "PATCH", {
       device: secret ? hash(secret) : null,
@@ -215,12 +256,26 @@ async function handle(req, ctx) {
     return reply({
       enabled: { deepgram: !!process.env.DEEPGRAM_API_KEY },
       defaultProvider: "deepgram",
+      aiNotes:
+        process.env.CALLSCRIBE_AI_NOTES === "1" && !!process.env.OPENAI_API_KEY,
       cloud: true,
     });
-  const id = req.method === "GET" ? q.get("audio") : b.id;
+  const id = req.method === "GET" ? (q.get("audio") ?? q.get("id")) : b.id;
   if (id != null && (typeof id !== "string" || !/^[\w-]{1,160}$/.test(id)))
     return fail("Invalid call", 400);
   if (req.method === "GET") {
+    if (q.has("id")) {
+      if (!validId(id)) return fail("Invalid call", 400);
+      const [item] = await db("cs_calls", {
+        ...scope,
+        ...by(id),
+        select:
+          "id,title,status,created,client,starred,mime,provider,result,error,cs_users(name)",
+      });
+      if (!item) return fail("Missing call", 404);
+      const { cs_users, ...row } = item;
+      return reply({ ...row, agent: cs_users.name });
+    }
     if (id) {
       const [row] = await db("cs_calls", {
         ...scope,
@@ -234,19 +289,20 @@ async function handle(req, ctx) {
         headers: { Location: url, "Cache-Control": "private,no-store" },
       });
     }
-    const rows = await db("cs_calls", {
-      ...scope,
-      order: "created.desc",
-      select:
-        "id,title,status,created,client,starred,mime,provider,result,error,cs_users(name)",
-    });
-    return reply(
-      rows.map(({ cs_users, ...r }) => ({ ...r, agent: cs_users.name })),
-    );
+
+    const opts = listOptions(q, user);
+    if (opts.owner && !uuid(opts.owner)) return fail("Invalid agent", 400);
+    return reply(pageResult(await call({ op: "page", data: opts })));
   }
   if (req.method === "POST") {
-    if (typeof b.title !== "string" || !b.title || b.provider !== "deepgram")
+    if (
+      !validAudio(b.title) ||
+      b.provider !== "deepgram" ||
+      !process.env.DEEPGRAM_API_KEY
+    )
       return fail("Select Deepgram and a recording.", 400);
+    if (!(await permit(req, "upload", 60)))
+      return fail("Upload limit reached.", 429);
     const secret = random();
     await db("cs_uploads", {}, "POST", {
       uid: user.id,
@@ -258,10 +314,31 @@ async function handle(req, ctx) {
   }
   if (req.method !== "PATCH" || !id) return fail();
   const filter = { ...scope, ...by(id) };
+  if (b.edit || b.task) {
+    const [row] = await db("cs_calls", { ...filter, select: "status,result" });
+    const patch = row && corrected(row, b);
+    if (!patch) return fail("Call changed. Reopen it and try again.", 409);
+    const saved = await db(
+      "cs_calls",
+      {
+        ...filter,
+        "result->>version": b.version ? eq(b.version) : "is.null",
+        status: "eq.Ready",
+        select: "id",
+      },
+      "PATCH",
+      patch,
+    );
+    return saved.length
+      ? reply({ ok: true })
+      : fail("Concurrent update. Reopen this call.", 409);
+  }
   if (b.remove) {
     const [row] = await db("cs_calls", filter, "DELETE");
     if (row) await call({ op: "remove", file: row.path });
   } else if (b.retry) {
+    if (b.provider !== "deepgram" || !process.env.DEEPGRAM_API_KEY)
+      return fail("Select a configured provider.", 400);
     await db("cs_calls", { ...filter, status: "eq.Failed" }, "PATCH", {
       provider: "deepgram",
       status: "Queued",
@@ -283,5 +360,3 @@ async function route(req, ctx) {
   }
 }
 export { route as GET, route as POST, route as PATCH };
-
-

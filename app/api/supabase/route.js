@@ -52,7 +52,7 @@ export async function POST(req) {
       if (error.code !== "ENOENT") throw error;
     }
     const template = readFileSync(
-      "supabase/functions/callscribe/index.ts",
+      "supabase/legacy/relay.ts",
       "utf8",
     );
     return reply({

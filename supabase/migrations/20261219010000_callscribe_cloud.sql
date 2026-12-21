@@ -24,14 +24,28 @@ foreach t in array array['cs_calls','cs_users','cs_sessions','cs_uploads'] loop
  execute format('revoke all on public.%I from public,anon,authenticated',t);
  execute format('grant select,insert,update,delete on public.%I to service_role',t);
 end loop;end $$;
+create table if not exists public.cs_settings(
+ singleton boolean primary key default true check(singleton),
+ dispatch_url text not null check(dispatch_url ~ '^https://[a-zA-Z0-9.-]+/cloud/process$'),
+ dispatch_secret text not null check(length(dispatch_secret)>=32)
+);
+create table if not exists public.cs_limits(bucket text primary key, hits int not null, resets timestamptz not null);
+alter table public.cs_settings enable row level security;
+alter table public.cs_limits enable row level security;
+revoke all on public.cs_settings,public.cs_limits from public,anon,authenticated;
+grant select on public.cs_settings to service_role;
+grant select,insert,delete,update on public.cs_limits to service_role;
 create or replace function public.cs_dispatch() returns void language plpgsql security invoker set search_path='' as $$
-declare job record;
+declare job record; cfg public.cs_settings%rowtype;
 begin
+ delete from public.cs_limits where resets<=now();
+ select * into cfg from public.cs_settings where singleton;
+ if not found then return; end if;
  update public.cs_calls set status='Failed',error='Worker timed out. Retry this call.' where status in ('Queued','Processing') and dispatched < now()-interval '6 minutes' and (status='Processing' or attempts>=3);
  for job in update public.cs_calls set dispatched=now(),attempts=attempts+1,ticket=gen_random_uuid()
  where id in (select id from public.cs_calls where status='Queued' and attempts<3 and (dispatched is null or dispatched < now()-interval '2 minutes') order by created limit 5 for update skip locked)
  returning id,ticket loop
- perform net.http_post(url:='https://callscribe-transcribe-ai.vercel.app/cloud/process',body:=jsonb_build_object('id',job.id,'ticket',job.ticket),timeout_milliseconds:=15000);
+ perform net.http_post(url:=cfg.dispatch_url,headers:=jsonb_build_object('Content-Type','application/json','X-Dispatch-Secret',cfg.dispatch_secret),body:=jsonb_build_object('id',job.id,'ticket',job.ticket),timeout_milliseconds:=15000);
  end loop;
  delete from public.cs_sessions where expires<now();
  delete from public.cs_uploads where expires<now();

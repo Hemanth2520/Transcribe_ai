@@ -33,6 +33,8 @@ import {
   FileText,
   Info,
 } from "lucide-react";
+import { Member, CallEditor, Downloads, useLibrary } from "./Review";
+import { label, validAudio } from "../lib/calls.mjs";
 import PhoneSync from "./PhoneSync";
 
 import samples from "./samples.json";
@@ -88,35 +90,51 @@ function Player({ c, a, now, setNow, seek, speaker, focus }) {
     [duration, dur] = useState(c.result?.duration || 0),
     [bars, wave] = useState([]),
     [error, fail] = useState(false);
+  const [showWave, requestWave] = useState(false),
+    [source, renew] = useState(0);
+  const checkpoint = useRef(null),
+    refreshed = useRef(0),
+    wasPlaying = useRef(false);
+  function recover(el) {
+    if (Date.now() - refreshed.current < 30000 || c.id.startsWith("demo")) {
+      fail(true);
+      return;
+    }
+    refreshed.current = Date.now();
+    checkpoint.current = {
+      time: el.currentTime || now,
+      play: wasPlaying.current,
+    };
+    renew((n) => n + 1);
+  }
   useEffect(() => {
-    let live = true;
+    if (!showWave) return;
+    const ctrl = new AbortController();
     async function decode() {
-      if (!Number.isFinite(a.current?.duration))
-        await new Promise((resolve) =>
-          a.current?.addEventListener("loadedmetadata", resolve, {
-            once: true,
-          }),
-        );
-      if (!live || a.current.duration > 1800) return;
-      const buf = await (await fetch(src(c))).arrayBuffer();
+      const res = await fetch(src(c), { signal: ctrl.signal });
+      if (!res.ok) throw Error();
+      const buf = await res.arrayBuffer();
+      if (ctrl.signal.aborted) return;
       const audio = await new OfflineAudioContext(1, 1, 12000).decodeAudioData(
         buf,
       );
       const data = audio.getChannelData(0),
-        n = Math.floor(data.length / 190);
-      let peaks = Array.from({ length: 190 }, (_, i) => {
+        n = Math.max(1, Math.floor(data.length / 190));
+      const peaks = Array.from({ length: 190 }, (_, i) => {
         let v = 0;
-        for (let j = i * n; j < (i + 1) * n; j++) v += data[j] ** 2;
+        for (let j = i * n; j < Math.min(data.length, (i + 1) * n); j++)
+          v += data[j] ** 2;
         return Math.sqrt(v / n);
       });
       const max = Math.max(...peaks) || 1;
-      if (live) wave(peaks.map((p) => Math.pow(p / max, 0.68) * 96));
+      if (!ctrl.signal.aborted)
+        wave(peaks.map((p) => Math.pow(p / max, 0.68) * 96));
     }
-    decode().catch(() => {});
-    return () => {
-      live = false;
-    };
-  }, []);
+    decode().catch(() => {
+      if (!ctrl.signal.aborted) requestWave(false);
+    });
+    return () => ctrl.abort();
+  }, [showWave, c.id]);
   const pos = now / (duration || 1);
   const turns = c.result?.turns || [];
   const totals = new Map();
@@ -134,15 +152,35 @@ function Player({ c, a, now, setNow, seek, speaker, focus }) {
     <div className="player">
       <audio
         ref={a}
-        src={src(c)}
+        preload="metadata"
+        src={src(c) + (source ? "&refresh=" + source : "")}
         onLoadedMetadata={(e) => {
+          fail(false);
+          const pending = checkpoint.current;
+          if (pending) {
+            checkpoint.current = null;
+            e.target.currentTime = pending.time;
+            e.target.playbackRate = speed;
+            if (pending.play) e.target.play().catch(() => fail(true));
+          }
           if (isFinite(e.target.duration)) dur(e.target.duration);
         }}
-        onPlay={() => play(true)}
-        onPause={() => play(false)}
+        onPlay={() => {
+          wasPlaying.current = true;
+          play(true);
+        }}
+        onPause={(e) => {
+          if (!e.target.error) wasPlaying.current = false;
+          play(false);
+        }}
         onTimeUpdate={(e) => setNow(e.target.currentTime)}
-        onError={() => fail(true)}
+        onError={(e) => recover(e.target)}
       />
+      {!showWave && duration <= 1800 && (
+        <button className="waveRequest" onClick={() => requestWave(true)}>
+          Load waveform
+        </button>
+      )}
       <div className="transport">
         <Icon label="Back 10 seconds" onClick={() => seek(now - 10)}>
           <RotateCcw />
@@ -222,7 +260,7 @@ function Player({ c, a, now, setNow, seek, speaker, focus }) {
               onClick={() => focus(speaker === n ? 0 : n)}
             >
               <i style={{ background: color(n) }} />
-              Speaker {n}
+              {label(turns.find((t) => t.speaker === n))}
               <span>{time(Math.round(secs))}</span>
             </button>
           ))}
@@ -266,7 +304,12 @@ function ModelPicker({ config, provider, choose }) {
         Transcription model
         <select value={provider} onChange={(e) => choose(e.target.value)}>
           {Object.entries(names)
-            .filter(([id]) => !config.cloud || config.enabled[id])
+            .filter(
+              ([id]) =>
+                !config.cloud ||
+                id === config.defaultProvider ||
+                config.enabled[id],
+            )
             .map(([id, name]) => (
               <option key={id} value={id}>
                 {name}
@@ -300,7 +343,9 @@ function ModelPicker({ config, provider, choose }) {
           : provider.startsWith("groq")
             ? "Audio goes to Groq. Original language with timestamps, without speaker labels."
             : provider === "deepgram"
-              ? "Audio goes to Deepgram. Multilingual transcription with speaker labels."
+              ? config.aiNotes
+                ? "Audio goes to Deepgram. OpenAI receives transcript text for notes and English translation."
+                : "Audio goes to Deepgram. Multilingual transcription with speaker labels."
               : provider === "sarvam"
                 ? "Audio is sent to Sarvam for English translation and speaker labels."
                 : "Audio and transcript are sent to OpenAI for transcription and notes."}
@@ -335,7 +380,7 @@ function Details({ c, edit, back, model }) {
     .map(
       (t) =>
         time(t.start) +
-        (r.diarized === false ? "" : " Speaker " + t.speaker) +
+        (r.diarized === false ? "" : " " + label(t)) +
         "\n" +
         t.text,
     )
@@ -357,6 +402,9 @@ function Details({ c, edit, back, model }) {
             <Star className={c.starred ? "gold" : ""} />
           </Icon>
           <div className="right">
+            {r && !sampleMode && (
+              <CallEditor key={r.version || "new"} c={c} edit={edit} />
+            )}
             <a
               className="outline"
               download={title(c) + ".txt"}
@@ -382,6 +430,7 @@ function Details({ c, edit, back, model }) {
             </Icon>
             {menu && (
               <div className="menu">
+                {r && <Downloads c={c} />}
                 <a
                   href={src(c)}
                   download={
@@ -437,7 +486,7 @@ function Details({ c, edit, back, model }) {
               </span>
               {r.provider && <em>{names[r.provider]}</em>}
               <div className="langs">
-                {r.languages.map((l) => (
+                {(r.languages || []).map((l) => (
                   <em key={l}>{l}</em>
                 ))}
               </div>
@@ -498,12 +547,11 @@ function Details({ c, edit, back, model }) {
                       </b>
                       <div>
                         <strong>
-                          {r.diarized === false
-                            ? "Transcript"
-                            : "Speaker " + t.speaker}
+                          {r.diarized === false ? "Transcript" : label(t)}
                         </strong>
                         <small>{time(t.start)}</small>
                         <p>{t.text}</p>
+                        {t.translation && <p lang="en">{t.translation}</p>}
                       </div>
                     </button>
                   ),
@@ -548,11 +596,16 @@ function Details({ c, edit, back, model }) {
                     <label key={i}>
                       <input
                         type="checkbox"
-                        defaultChecked={
-                          localStorage.getItem(c.id + i) === "true"
-                        }
+                        checked={!!r.completed?.[i]}
                         onChange={(e) =>
-                          localStorage.setItem(c.id + i, e.target.checked)
+                          edit(c, {
+                            task: {
+                              index: i,
+                              text: x,
+                              checked: e.target.checked,
+                            },
+                            version: r.version || "",
+                          })
                         }
                       />
                       <span>{x}</span>
@@ -734,7 +787,7 @@ function Workspace({ user, users, update }) {
     [chosen, choose] = useState(null);
   const provider =
     chosen ??
-    (config.enabled[config.defaultProvider] === true
+    (config.cloud || config.enabled[config.defaultProvider] === true
       ? config.defaultProvider
       : "local");
   useEffect(() => {
@@ -742,59 +795,102 @@ function Workspace({ user, users, update }) {
     fetch(api + "?models=1")
       .then((res) => res.json())
       .then((data) => {
-        if (!data.enabled?.[data.defaultProvider] && !data.enabled?.local)
+        if (!data.enabled || !data.defaultProvider)
           throw Error("Model configuration unavailable");
         options(data);
       })
       .catch(() => options({ enabled: {}, failed: true }));
   }, []);
   const model = { config, provider, choose };
-  const [loaded, markLoaded] = useState(false);
-  const [calls, set] = useState([]),
+  const [page, setPage] = useState(0),
+    [owner, setOwner] = useState(""),
+    [from, setFrom] = useState(""),
+    [to, setTo] = useState(""),
+    [chosenIds, selectIds] = useState([]),
     [selected, pick] = useState(""),
     [filter, star] = useState(false),
     [q, query] = useState(""),
     [reverse, sort] = useState(false),
     [error, fail] = useState(""),
     [busy, wait] = useState(false),
-    [file, select] = useState(null),
-    [offline, warn] = useState(false);
+    [file, select] = useState(null);
   const input = useRef();
-  async function load() {
-    if (sampleMode) {
-      set(
-        samples.map((row, i) => ({
-          ...row,
-          created: new Date(Date.now() - i * 3600000).toISOString(),
-          agent: "Demo agent",
-        })),
-      );
-      markLoaded(true);
+
+  const dateMs = (s, next = false) => {
+    if (!s) return "";
+    const d = new Date(s + "T00:00:00");
+    if (next) d.setDate(d.getDate() + 1);
+    return String(d.getTime());
+  };
+  const filters = new URLSearchParams({
+    q,
+    status,
+    star: filter ? "1" : "0",
+    asc: reverse ? "1" : "0",
+    from: dateMs(from),
+    to: dateMs(to, true),
+    agent: owner,
+    page: String(page),
+  }).toString();
+  const { calls, set, detail, more, loaded, offline, warn, load } = useLibrary({
+    api,
+    selected,
+    filters,
+    sampleMode,
+    agents,
+    samples,
+  });
+  useEffect(() => setPage(0), [q, status, filter, reverse, owner, from, to]);
+  useEffect(() => selectIds([]), [filters, selected]);
+  async function bulk() {
+    const ids = calls.filter((c) => chosenIds.includes(c.id)).map((c) => c.id);
+    if (
+      !ids.length ||
+      !confirm(
+        "Permanently delete " + ids.length + " selected calls and their audio?",
+      )
+    )
       return;
-    }
+    wait(true);
     try {
-      const response = await fetch(api);
-      if (response.status === 401) {
-        location.reload();
-        return;
+      for (const id of ids) {
+        const res = await fetch(api, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ id, remove: true }),
+        });
+        if (!res.ok) throw Error();
       }
-      if (!response.ok) throw Error();
-      const rows = await response.json();
-      set(rows);
-      markLoaded(true);
-      warn(false);
     } catch {
-      warn(true);
+      alert("Some recordings could not be removed. Check the refreshed list.");
+    } finally {
+      selectIds([]);
+      load();
+      wait(false);
     }
   }
-  useEffect(() => {
-    load();
-    if (sampleMode) return;
-    const interval = setInterval(load, 5000);
-    return () => clearInterval(interval);
-  }, []);
   async function edit(c, data) {
     if (sampleMode) {
+      if (data.task) {
+        set((rows) =>
+          rows.map((x) =>
+            x.id === c.id
+              ? {
+                  ...x,
+                  result: {
+                    ...x.result,
+                    completed: x.result.actions.map((_, i) =>
+                      i === data.task.index
+                        ? data.task.checked
+                        : !!x.result.completed?.[i],
+                    ),
+                  },
+                }
+              : x,
+          ),
+        );
+        return true;
+      }
       set((rows) =>
         rows
           .map((row) => (row.id === c.id ? { ...row, ...data } : row))
@@ -802,20 +898,30 @@ function Workspace({ user, users, update }) {
       );
       return;
     }
-    {
+    try {
       const res = await fetch(api, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ id: c.id, ...data }),
       });
-      if (!res.ok) return warn(true);
+      if (!res.ok) {
+        warn(true);
+        load();
+        return false;
+      }
+    } catch {
+      warn(true);
+      return false;
     }
-    await load();
+    if (data.remove) pick("");
+    load();
+    return true;
   }
   async function upload() {
     wait(true);
     fail("");
     try {
+      if (!validAudio(file?.name)) throw Error("Unsupported audio extension.");
       if (!file.size || file.size > 24000000)
         throw Error("Choose a nonempty file up to 24 MB.");
       let res;
@@ -861,17 +967,19 @@ function Workspace({ user, users, update }) {
       wait(false);
     }
   }
-  const list = calls.filter(
-    (c) =>
-      (!filter || c.starred) &&
-      (!status || c.status === status) &&
-      [c.client, c.title, c.agent, c.id]
-        .join(" ")
-        .toLowerCase()
-        .includes(q.toLowerCase()),
-  );
-  if (reverse) list.reverse();
-  const c = calls.find((x) => x.id === selected);
+  const list = !sampleMode
+    ? calls
+    : calls.filter(
+        (c) =>
+          (!filter || c.starred) &&
+          (!status || c.status === status) &&
+          [c.client, c.title, c.agent, c.id]
+            .join(" ")
+            .toLowerCase()
+            .includes(q.toLowerCase()),
+      );
+  if (sampleMode && reverse) list.reverse();
+  const c = !sampleMode ? detail : calls.find((x) => x.id === selected);
   return (
     <div className="desk">
       <div className="bar">
@@ -896,7 +1004,17 @@ function Workspace({ user, users, update }) {
               Agents
             </button>
           )}
-          {!sampleMode && <PhoneSync admin={!!user.admin} />}
+          {!sampleMode && (
+            <>
+              <PhoneSync admin={!!user.admin} />
+              <Member
+                u={user}
+                user={user}
+                account={account}
+                update={() => location.reload()}
+              />
+            </>
+          )}
           <div className="identity">
             {user.name}
             <small>
@@ -935,24 +1053,25 @@ function Workspace({ user, users, update }) {
                     {u.name}
                     <small>{u.login}</small>
                   </div>
-                  {u.admin ? (
-                    "Admin"
-                  ) : u.disabled ? (
-                    "Disabled"
-                  ) : (
-                    <button
-                      className="outline"
-                      onClick={async () => {
-                        if (confirm("Disable access for " + u.name + "?"))
-                          update(await account({ action: "revoke", id: u.id }));
-                      }}
-                    >
-                      Disable access
-                    </button>
+                  <span>{u.admin ? "Admin" : "Agent"}</span>
+                  {u.id !== user.id && (
+                    <Member
+                      u={u}
+                      user={user}
+                      update={update}
+                      account={account}
+                    />
                   )}
                 </div>
               ))}
             </section>
+          </div>
+        ) : selected && !c && !sampleMode ? (
+          <div className="panel">
+            <button className="outline" onClick={() => pick("")}>
+              Back to calls
+            </button>{" "}
+            {offline ? "Recording unavailable" : "Loading recording…"}
           </div>
         ) : c ? (
           <Details
@@ -1039,13 +1158,14 @@ function Workspace({ user, users, update }) {
                   <h2>{user.admin ? "All organization calls" : "My calls"}</h2>
                   <small>
                     {list.length} {list.length === 1 ? "call" : "calls"}
+                    {!sampleMode ? " on this page" : ""}
                   </small>
                 </div>
                 <label className="searchbox">
                   <Search />
                   <input
                     aria-label="Search calls"
-                    placeholder="Search agent, number or file"
+                    placeholder="Search calls and transcripts"
                     value={q}
                     onChange={(e) => query(e.target.value)}
                   />
@@ -1071,6 +1191,65 @@ function Workspace({ user, users, update }) {
                   <RefreshCw />
                 </Icon>
               </div>
+              {!sampleMode && (
+                <div className="reviewFilters">
+                  <label>
+                    From
+                    <input
+                      type="date"
+                      value={from}
+                      max={to}
+                      onChange={(e) => setFrom(e.target.value)}
+                    />
+                  </label>
+                  <label>
+                    Through
+                    <input
+                      type="date"
+                      value={to}
+                      min={from}
+                      onChange={(e) => setTo(e.target.value)}
+                    />
+                  </label>
+                  {!!user.admin && (
+                    <label>
+                      Agent
+                      <select
+                        value={owner}
+                        onChange={(e) => setOwner(e.target.value)}
+                      >
+                        <option value="">All agents</option>
+                        {users.map((u) => (
+                          <option key={u.id} value={u.id}>
+                            {u.name}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  )}
+                  {chosenIds.length > 0 && (
+                    <button
+                      className="outline danger"
+                      disabled={busy}
+                      onClick={bulk}
+                    >
+                      Delete selected ({chosenIds.length})
+                    </button>
+                  )}
+                  <div className="pager">
+                    <button
+                      disabled={page === 0}
+                      onClick={() => setPage(page - 1)}
+                    >
+                      Previous
+                    </button>
+                    Page {page + 1}
+                    <button disabled={!more} onClick={() => setPage(page + 1)}>
+                      Next
+                    </button>
+                  </div>
+                </div>
+              )}
               <div className="scroll">
                 <table>
                   <thead>
@@ -1091,6 +1270,21 @@ function Workspace({ user, users, update }) {
                     {list.map((row) => (
                       <tr key={row.id}>
                         <td>
+                          {!sampleMode && (
+                            <input
+                              className="chooseCall"
+                              aria-label={"Select " + row.title}
+                              type="checkbox"
+                              checked={chosenIds.includes(row.id)}
+                              onChange={(e) =>
+                                selectIds(
+                                  e.target.checked
+                                    ? [...chosenIds, row.id]
+                                    : chosenIds.filter((id) => id !== row.id),
+                                )
+                              }
+                            />
+                          )}{" "}
                           {day(row)}
                           <small>{clock(row)}</small>
                         </td>
@@ -1105,8 +1299,8 @@ function Workspace({ user, users, update }) {
                           <small>{row.title}</small>
                         </td>
                         <td>
-                          {row.result?.duration
-                            ? time(row.result.duration)
+                          {(row.duration ?? row.result?.duration)
+                            ? time(row.duration ?? row.result.duration)
                             : "—"}
                         </td>
                         <td>

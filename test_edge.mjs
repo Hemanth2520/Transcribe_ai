@@ -10,7 +10,7 @@ test("Private bucket, distinct app and website keys, upload, import and revocati
     phone = randomBytes(32).toString("hex");
   const hash = (x) => createHash("sha256").update(x).digest("hex");
   const code = readFileSync(
-    "supabase/functions/callscribe/index.ts",
+    "supabase/legacy/relay.ts",
     "utf8",
   ).replace("WEBSITE_KEY_DIGEST", hash(website));
   let handler, bucket;

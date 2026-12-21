@@ -1,0 +1,28 @@
+name: Checks
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - run: npm ci
+      - run: npm run setup
+      - run: python -m pip install -r requirements.txt
+      - run: npm test
+      - run: npm run build
+      - run: npm run build
+        env:
+          CALLSCRIBE_FRONTEND_ONLY: '1'
+          CALLSCRIBE_CLOUD_KEY: test-only
+          CALLSCRIBE_SUPABASE_URL: https://example.invalid
